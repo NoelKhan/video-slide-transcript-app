@@ -16,6 +16,21 @@ _EXCLUDED_FROM_BUNDLE = {"audio.wav"}
 # Normalize frames to this width before computing diff so the default
 # threshold works consistently regardless of the source video resolution.
 _DIFF_WIDTH = 480
+# A pixel counts as changed when any colour channel moves by more than this
+# (out of 255). Blur plus this margin ignores compression noise.
+_PIXEL_DELTA = 30
+# Default threshold: percent of pixels that must change for a new slide. A
+# text-only change on a same-template slide changes ~3-4%; a cursor <0.1%.
+DEFAULT_DIFF_THRESHOLD = 2.0
+
+
+def change_score(prev_frame, frame) -> float:
+    """Percent of pixels whose colour changed noticeably between two frames.
+
+    Works on colour, not grayscale: two slide backgrounds can map to the same
+    gray level (dark blue and dark red do) and a grayscale diff misses them.
+    """
+    return float((cv2.absdiff(prev_frame, frame).max(axis=2) > _PIXEL_DELTA).mean() * 100)
 
 
 def build_zip_bundle(output_dir: Path) -> bytes:
@@ -70,9 +85,10 @@ def detect_slide_changes(
     video_path: Path,
     slides_dir: Path,
     sample_fps: float = 1.0,
-    diff_threshold: float = 18.0,
+    diff_threshold: float = DEFAULT_DIFF_THRESHOLD,
     min_slide_seconds: float = 2.0,
 ) -> list[SlideEvent]:
+    """Save a frame whenever change_score() against the previous sample reaches diff_threshold (%)."""
     cap = cv2.VideoCapture(str(video_path))
     if not cap.isOpened():
         raise RuntimeError(f"Unable to open video: {video_path}")
@@ -82,9 +98,24 @@ def detect_slide_changes(
     sample_step = max(1, int(fps / max(sample_fps, 0.1)))
 
     events: list[SlideEvent] = []
-    prev_gray = None
+    prev_small = None
     last_slide_time = -9999.0
     frame_idx = 0
+
+    def save_slide(frame, timestamp: float, score: float) -> None:
+        slide_index = len(events) + 1
+        label = format_timestamp(timestamp)
+        image_path = slides_dir / f"slide_{slide_index:03d}_{label.replace(':', '-')}.jpg"
+        cv2.imwrite(str(image_path), frame)
+        events.append(
+            SlideEvent(
+                index=slide_index,
+                timestamp_sec=timestamp,
+                timestamp_label=label,
+                image_path=str(image_path),
+                diff_score=score,
+            )
+        )
 
     while True:
         ok, frame = cap.read()
@@ -96,60 +127,24 @@ def detect_slide_changes(
             continue
 
         timestamp = frame_idx / fps
-        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-        gray = cv2.GaussianBlur(gray, (5, 5), 0)
 
         # Downscale for diff so threshold is resolution-agnostic.
-        h, w = gray.shape
-        if w > _DIFF_WIDTH:
-            small = cv2.resize(gray, (_DIFF_WIDTH, int(h * _DIFF_WIDTH / w)))
-        else:
-            small = gray
+        h, w = frame.shape[:2]
+        small = cv2.resize(frame, (_DIFF_WIDTH, int(h * _DIFF_WIDTH / w))) if w > _DIFF_WIDTH else frame
+        small = cv2.GaussianBlur(small, (5, 5), 0)
 
-        if prev_gray is None:
-            slide_index = len(events) + 1
-            label = format_timestamp(timestamp)
-            filename = f"slide_{slide_index:03d}_{label.replace(':', '-')}.jpg"
-            image_path = slides_dir / filename
-            cv2.imwrite(str(image_path), frame)
-            events.append(
-                SlideEvent(
-                    index=slide_index,
-                    timestamp_sec=timestamp,
-                    timestamp_label=label,
-                    image_path=str(image_path),
-                    diff_score=0.0,
-                )
-            )
+        if prev_small is None:
+            save_slide(frame, timestamp, 0.0)
             last_slide_time = timestamp
-            prev_gray = small
-            frame_idx += 1
-            continue
-
-        diff = cv2.absdiff(prev_gray, small)
-        diff_score = float(diff.mean())
+        else:
+            score = change_score(prev_small, small)
+            if score >= diff_threshold and (timestamp - last_slide_time) >= min_slide_seconds:
+                save_slide(frame, timestamp, score)
+                last_slide_time = timestamp
 
         # Always advance the reference frame so we detect relative to the
         # previous sampled frame, not the first slide ever seen.
-        prev_gray = small
-
-        if diff_score >= diff_threshold and (timestamp - last_slide_time) >= min_slide_seconds:
-            slide_index = len(events) + 1
-            label = format_timestamp(timestamp)
-            filename = f"slide_{slide_index:03d}_{label.replace(':', '-')}.jpg"
-            image_path = slides_dir / filename
-            cv2.imwrite(str(image_path), frame)
-            events.append(
-                SlideEvent(
-                    index=slide_index,
-                    timestamp_sec=timestamp,
-                    timestamp_label=label,
-                    image_path=str(image_path),
-                    diff_score=diff_score,
-                )
-            )
-            last_slide_time = timestamp
-
+        prev_small = small
         frame_idx += 1
 
     if frame_count and not events:
@@ -241,7 +236,7 @@ def process_video(
     video_path: Path,
     output_dir: Path,
     sample_fps: float = 1.0,
-    diff_threshold: float = 18.0,
+    diff_threshold: float = DEFAULT_DIFF_THRESHOLD,
     min_slide_seconds: float = 2.0,
     whisper_model: str = "small",
     language: str | None = None,
@@ -273,6 +268,15 @@ def process_video(
         video_duration_sec=duration_sec,
     )
 
+    # Store image paths relative to output_dir ("slides/slide_001_....jpg") so the
+    # reports stay valid when the folder is moved, copied or zipped.
+    output_root = output_dir.resolve()
+    for row in aligned_rows:
+        try:
+            row["slide_image"] = Path(row["slide_image"]).resolve().relative_to(output_root).as_posix()
+        except ValueError:
+            pass
+
     json_path = output_dir / "slide_transcript_report.json"
     csv_path = output_dir / "slide_transcript_report.csv"
 
@@ -295,17 +299,19 @@ def process_video(
         ]
         writer.writerow(headers)
         for row in aligned_rows:
-            writer.writerow([
-                row["slide_index"],
-                row["slide_start"],
-                row["slide_end"],
-                row["duration_seconds"],
-                row["slide_start_seconds"],
-                row["slide_end_seconds"],
-                row["slide_image"],
-                row["change_score"],
-                row["word_count"],
-                row["transcript"],
-            ])
+            writer.writerow(
+                [
+                    row["slide_index"],
+                    row["slide_start"],
+                    row["slide_end"],
+                    row["duration_seconds"],
+                    row["slide_start_seconds"],
+                    row["slide_end_seconds"],
+                    row["slide_image"],
+                    row["change_score"],
+                    row["word_count"],
+                    row["transcript"],
+                ]
+            )
 
     return aligned_rows

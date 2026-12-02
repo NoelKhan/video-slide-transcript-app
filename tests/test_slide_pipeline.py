@@ -12,14 +12,19 @@ APP_DIR = Path(__file__).resolve().parents[1]
 if str(APP_DIR) not in sys.path:
     sys.path.insert(0, str(APP_DIR))
 
-# Keep unit tests lightweight by stubbing optional runtime dependencies.
-if "cv2" not in sys.modules:
+# Keep unit tests runnable without the heavy runtime dependencies: stub them
+# only when they aren't installed (test_end_to_end.py needs the real ones).
+try:
+    import cv2  # noqa: F401
+except ImportError:
     sys.modules["cv2"] = types.SimpleNamespace(VideoCapture=lambda *_: None)
 
-if "whisper" not in sys.modules:
+try:
+    import whisper  # noqa: F401
+except ImportError:
     sys.modules["whisper"] = types.SimpleNamespace(load_model=lambda *_: None)
 
-import slide_pipeline as sp
+import slide_pipeline as sp  # noqa: E402
 
 
 def test_format_timestamp_values() -> None:
@@ -31,7 +36,9 @@ def test_format_timestamp_values() -> None:
 def test_align_transcript_to_slides_groups_segments() -> None:
     slides = [
         sp.SlideEvent(index=1, timestamp_sec=0.0, timestamp_label="00:00:00", image_path="slide1.jpg", diff_score=0.0),
-        sp.SlideEvent(index=2, timestamp_sec=10.0, timestamp_label="00:00:10", image_path="slide2.jpg", diff_score=20.0),
+        sp.SlideEvent(
+            index=2, timestamp_sec=10.0, timestamp_label="00:00:10", image_path="slide2.jpg", diff_score=20.0
+        ),
     ]
 
     segments = [
@@ -134,7 +141,9 @@ def test_word_count_in_csv_output(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     video_path = tmp_path / "input.mp4"
     video_path.write_bytes(b"dummy")
 
-    slide1 = sp.SlideEvent(index=1, timestamp_sec=0.0, timestamp_label="00:00:00", image_path=str(tmp_path / "s1.jpg"), diff_score=0.0)
+    slide1 = sp.SlideEvent(
+        index=1, timestamp_sec=0.0, timestamp_label="00:00:00", image_path=str(tmp_path / "s1.jpg"), diff_score=0.0
+    )
 
     monkeypatch.setattr(sp, "detect_slide_changes", lambda **_: [slide1])
     monkeypatch.setattr(sp, "_extract_audio", lambda **_: None)
@@ -186,7 +195,9 @@ def test_duration_seconds_in_csv(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     video_path = tmp_path / "input.mp4"
     video_path.write_bytes(b"dummy")
 
-    slide1 = sp.SlideEvent(index=1, timestamp_sec=0.0, timestamp_label="00:00:00", image_path=str(tmp_path / "s.jpg"), diff_score=0.0)
+    slide1 = sp.SlideEvent(
+        index=1, timestamp_sec=0.0, timestamp_label="00:00:00", image_path=str(tmp_path / "s.jpg"), diff_score=0.0
+    )
     monkeypatch.setattr(sp, "detect_slide_changes", lambda **_: [slide1])
     monkeypatch.setattr(sp, "_extract_audio", lambda **_: None)
     monkeypatch.setattr(sp, "_transcribe_audio", lambda **_: [])
@@ -201,7 +212,9 @@ def test_duration_seconds_in_csv(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 def test_language_passed_to_transcribe(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     video_path = tmp_path / "input.mp4"
     video_path.write_bytes(b"dummy")
-    slide1 = sp.SlideEvent(index=1, timestamp_sec=0.0, timestamp_label="00:00:00", image_path=str(tmp_path / "s.jpg"), diff_score=0.0)
+    slide1 = sp.SlideEvent(
+        index=1, timestamp_sec=0.0, timestamp_label="00:00:00", image_path=str(tmp_path / "s.jpg"), diff_score=0.0
+    )
     monkeypatch.setattr(sp, "detect_slide_changes", lambda **_: [slide1])
     monkeypatch.setattr(sp, "_extract_audio", lambda **_: None)
     monkeypatch.setattr(sp, "_video_duration_seconds", lambda _: 5.0)
