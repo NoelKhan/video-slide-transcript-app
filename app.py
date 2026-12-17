@@ -6,7 +6,7 @@ from pathlib import Path
 import pandas as pd
 import streamlit as st
 
-from slide_pipeline import DEFAULT_DIFF_THRESHOLD, build_zip_bundle, process_video
+from slide_pipeline import DEFAULT_DIFF_THRESHOLD, build_zip_bundle, process_video, whisper_available
 
 WHISPER_LANGUAGES: dict[str, str | None] = {
     "Auto-detect": None,
@@ -26,7 +26,8 @@ WHISPER_LANGUAGES: dict[str, str | None] = {
 st.set_page_config(page_title="Slide Transcript Extractor", layout="wide")
 st.title("Video Slide + Transcript Extractor")
 st.caption(
-    "Upload a lecture/presentation video. The app detects slide flips, saves each slide image, and attaches AI transcript text for the time window where that slide is visible."
+    "Upload a lecture or presentation video. The app detects slide flips, saves each slide image and, "
+    "if Whisper is installed, attaches the transcript for the time each slide is on screen."
 )
 
 if "result_rows" not in st.session_state:
@@ -49,9 +50,19 @@ with st.sidebar:
         max_value=50.0,
         value=DEFAULT_DIFF_THRESHOLD,
         step=0.5,
-        help="Lower catches subtler changes (text on a same-template slide changes ~3%); raise it if camera motion or animations create extra slides.",
+        help=(
+            "Lower catches subtler changes (new text on a same-template slide changes ~3-4%, one added bullet "
+            "under 1%); raise it if camera motion or animations create extra slides."
+        ),
     )
     min_slide_seconds = st.slider("Minimum seconds between slides", min_value=1.0, max_value=15.0, value=2.0, step=1.0)
+    has_whisper = whisper_available()
+    transcribe = st.checkbox(
+        "Transcribe audio (Whisper)",
+        value=has_whisper,
+        disabled=not has_whisper,
+        help=None if has_whisper else "Install requirements-transcribe.txt to enable transcripts.",
+    )
     whisper_model = st.selectbox("Whisper model", options=["tiny", "base", "small", "medium"], index=2)
     lang_label = st.selectbox("Transcript language", options=list(WHISPER_LANGUAGES.keys()), index=0)
     language = WHISPER_LANGUAGES[lang_label]
@@ -84,7 +95,7 @@ def _run_extraction(uploaded) -> None:
         output_dir = tmp_dir / "output"
 
         try:
-            with st.spinner("Processing video — detecting slides and transcribing audio..."):
+            with st.spinner("Processing video..."):
                 rows = process_video(
                     video_path=input_path,
                     output_dir=output_dir,
@@ -93,6 +104,7 @@ def _run_extraction(uploaded) -> None:
                     min_slide_seconds=min_slide_seconds,
                     whisper_model=whisper_model,
                     language=language,
+                    transcribe=transcribe,
                 )
         except Exception as exc:
             st.error(f"Processing failed: {exc}")
@@ -203,4 +215,6 @@ if uploaded is not None:
         _render_results(st.session_state["result_rows"])
 
 st.markdown("---")
-st.markdown("Requirements: ffmpeg installed on your machine, and Python dependencies installed from requirements.txt.")
+st.markdown(
+    "Requirements: Python dependencies from requirements.txt; ffmpeg and requirements-transcribe.txt for transcripts."
+)

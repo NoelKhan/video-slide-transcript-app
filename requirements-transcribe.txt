@@ -1,0 +1,2 @@
+# Optional: speech-to-text with Whisper (pulls in PyTorch). ffmpeg must be on PATH.
+openai-whisper>=20231117

@@ -1,6 +1,6 @@
+# Slide detection + Streamlit UI. Transcripts are optional: see requirements-transcribe.txt.
 streamlit>=1.50.0
-opencv-python>=4.9.0
+opencv-python-headless>=4.9.0
 numpy>=1.24.0
-openai-whisper>=20231117
 pandas>=2.0.0
 Pillow>=10.0.0
